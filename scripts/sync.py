@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Build local Mihomo rule providers from the upstream Incy whitelist."""
+import argparse
+import ipaddress
+import json
+import re
+import urllib.request
+from functools import lru_cache
+from pathlib import Path
+
+BASE = "https://raw.githubusercontent.com/GrimbirdUsers/ru-routing-dat/"
+API = "https://api.github.com/repos/GrimbirdUsers/ru-routing-dat/commits/main"
+
+def download(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "giran-routing"})
+    with urllib.request.urlopen(req, timeout=60) as response:
+        return response.read().decode("utf-8")
+
+def build(output, public_base):
+    revision = json.loads(download(API))["sha"]
+    if not re.fullmatch(r"[a-f0-9]{40}", revision):
+        raise ValueError("Invalid upstream revision")
+    @lru_cache(None)
+    def get(path):
+        return download(BASE + revision + "/" + path)
+    profile = json.loads(get("INCY/WHITELIST.JSON"))
+    if profile["GlobalProxy"] != "true" or any(profile[k] for k in ("ProxySites", "ProxyIp", "BlockSites", "BlockIp")):
+        raise ValueError("Upstream policy changed; review required")
+    def category(value, prefix):
+        if not value.startswith(prefix + ":"):
+            raise ValueError(value)
+        name = value.split(":", 1)[1]
+        if not re.fullmatch(r"[a-z0-9_-]+", name):
+            raise ValueError(value)
+        return name
+    def domains(name, stack=()):
+        if name in stack:
+            raise ValueError("Cyclic include: " + name)
+        for raw in get("data-geosite/" + name).splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            if len(line.split()) != 1:
+                raise ValueError("Unsupported attributes: " + line)
+            kind, sep, value = line.partition(":")
+            if not sep:
+                kind, value = "domain", line
+            if kind == "include":
+                yield from domains(category("geosite:" + value, "geosite"), stack + (name,))
+            else:
+                types = {"domain": "DOMAIN-SUFFIX", "full": "DOMAIN", "keyword": "DOMAIN-KEYWORD", "plain": "DOMAIN-KEYWORD", "regexp": "DOMAIN-REGEX"}
+                if kind not in types or not value or "," in value:
+                    raise ValueError("Unsupported domain rule: " + line)
+                yield types[kind] + "," + value
+    domain_rules = sorted({r for c in profile["DirectSites"] for r in domains(category(c, "geosite"))})
+    networks = set()
+    for c in profile["DirectIp"]:
+        for raw in get("data-geoip/" + category(c, "geoip") + ".txt").splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if line:
+                networks.add(ipaddress.ip_network(line, strict=True))
+    ip_rules = [str(n) for n in sorted(networks, key=lambda n: (n.version, int(n.network_address), n.prefixlen))]
+    if not domain_rules or not ip_rules:
+        raise ValueError("Empty upstream rules")
+    base = public_base.rstrip("/")
+    if not base.startswith("https://") or any(c.isspace() for c in base):
+        raise ValueError("Expected HTTPS base URL")
+    # JSON is a valid YAML subset; avoids unescaped regex and extra dependencies.
+    config = {
+        "rule-providers": {
+            "grimbird-domains": {"type": "http", "behavior": "classical", "format": "yaml", "url": base + "/direct-domains.yaml", "path": "./ruleset/grimbird-domains.yaml", "interval": 3600},
+            "grimbird-ip": {"type": "http", "behavior": "ipcidr", "format": "yaml", "url": base + "/direct-ip.yaml", "path": "./ruleset/grimbird-ip.yaml", "interval": 3600},
+        },
+        "rules": ["RULE-SET,grimbird-domains,DIRECT", "RULE-SET,grimbird-ip,DIRECT", "MATCH,PROXY"]
+    }
+    output.mkdir(parents=True, exist_ok=True)
+    for name, data in {"direct-domains.yaml": {"payload": domain_rules}, "direct-ip.yaml": {"payload": ip_rules}, "routing.yaml": config, "revision.json": {"upstream": revision, "domains": len(domain_rules), "networks": len(ip_rules)}}.items():
+        target = output / name
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(target)
+    print(revision, len(domain_rules), len(ip_rules))
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--public-base", required=True)
+    args = parser.parse_args()
+    build(args.output, args.public_base)
