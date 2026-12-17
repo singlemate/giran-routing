@@ -70,19 +70,33 @@ def build(output, public_base):
     base = public_base.rstrip("/")
     if not base.startswith("https://") or any(c.isspace() for c in base):
         raise ValueError("Expected HTTPS base URL")
-    # JSON is a valid YAML subset; avoids unescaped regex and extra dependencies.
+    # Use block YAML for rule providers; Mihomo may parse payloads line by line.
     config = {
         "rule-providers": {
             "grimbird-domains": {"type": "http", "behavior": "classical", "format": "yaml", "url": base + "/direct-domains.yaml", "path": "./ruleset/grimbird-domains.yaml", "interval": 3600},
             "grimbird-ip": {"type": "http", "behavior": "ipcidr", "format": "yaml", "url": base + "/direct-ip.yaml", "path": "./ruleset/grimbird-ip.yaml", "interval": 3600},
         },
-        "rules": ["RULE-SET,grimbird-domains,DIRECT", "RULE-SET,grimbird-ip,DIRECT", "MATCH,PROXY"]
+        "rules": [
+            "DOMAIN-SUFFIX,ru,DIRECT",
+            "DOMAIN-SUFFIX,su,DIRECT",
+            "DOMAIN-SUFFIX,xn--p1ai,DIRECT",
+            "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+            "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+            "RULE-SET,grimbird-domains,DIRECT",
+            "RULE-SET,grimbird-ip,DIRECT",
+            "MATCH,PROXY"
+        ]
     }
     output.mkdir(parents=True, exist_ok=True)
     for name, data in {"direct-domains.yaml": {"payload": domain_rules}, "direct-ip.yaml": {"payload": ip_rules}, "routing.yaml": config, "revision.json": {"upstream": revision, "domains": len(domain_rules), "networks": len(ip_rules)}}.items():
         target = output / name
         tmp = target.with_suffix(target.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if "payload" in data:
+            content = "payload:\n" + "".join("  - '" + rule.replace("'", "''") + "'\n" for rule in data["payload"])
+        else:
+            content = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+        tmp.write_text(content, encoding="utf-8")
         tmp.replace(target)
     print(revision, len(domain_rules), len(ip_rules))
 
