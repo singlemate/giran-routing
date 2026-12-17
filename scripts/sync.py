@@ -83,10 +83,33 @@ def build(output, public_base):
     if not base.startswith("https://") or any(c.isspace() for c in base):
         raise ValueError("Expected HTTPS base URL")
     # Use block YAML for rule providers; Mihomo may parse payloads line by line.
+    local_dns = "https://common.dot.dns.yandex.net/dns-query#DIRECT"
+    dns_policy = {"+." + d: [local_dns] for d in (
+        "ru", "su", "xn--p1ai", "apple.com", "icloud.com",
+        "icloud-content.com", "mzstatic.com", "lan", "local"
+    )}
+    dns_policy["rule-set:grimbird-domains"] = [local_dns]
     config = {
+        "dns": {
+            "enable": True,
+            "ipv6": False,
+            "prefer-h3": False,
+            "use-hosts": True,
+            "use-system-hosts": True,
+            "enhanced-mode": "fake-ip",
+            "fake-ip-range": "198.18.0.1/16",
+            "fake-ip-filter-mode": "blacklist",
+            "fake-ip-filter": ["+.lan", "+.local", "+.home.arpa", "localhost"],
+            "respect-rules": False,
+            "default-nameserver": ["77.88.8.8", "77.88.8.1"],
+            "nameserver": ["https://8.8.8.8/dns-query#PROXY", "https://8.8.4.4/dns-query#PROXY"],
+            "proxy-server-nameserver": [local_dns],
+            "direct-nameserver": [local_dns],
+            "nameserver-policy": dns_policy,
+        },
         "rule-providers": {
-            "grimbird-domains": {"type": "http", "behavior": "classical", "format": "yaml", "url": base + "/direct-domains.yaml", "path": "./ruleset/grimbird-domains.yaml", "interval": 3600},
-            "grimbird-ip": {"type": "http", "behavior": "ipcidr", "format": "yaml", "url": base + "/direct-ip.yaml", "path": "./ruleset/grimbird-ip.yaml", "interval": 3600},
+            "grimbird-domains": {"type": "http", "behavior": "classical", "format": "yaml", "url": base + "/direct-domains.yaml", "path": "./ruleset/grimbird-domains.yaml", "interval": 3600, "proxy": "DIRECT"},
+            "grimbird-ip": {"type": "http", "behavior": "ipcidr", "format": "yaml", "url": base + "/direct-ip.yaml", "path": "./ruleset/grimbird-ip.yaml", "interval": 3600, "proxy": "DIRECT"},
         },
         "rules": [
             "DOMAIN-SUFFIX,ru,DIRECT",
