@@ -49,6 +49,11 @@ def build(output, public_base):
                 yield from domains(category("geosite:" + value, "geosite"), stack + (name,))
             else:
                 types = {"domain": "DOMAIN-SUFFIX", "full": "DOMAIN", "keyword": "DOMAIN-KEYWORD", "plain": "DOMAIN-KEYWORD", "regexp": "DOMAIN-REGEX"}
+                # RE2 accepts \x2c inside character classes, but not as a
+                # quantifier separator. Expand the known upstream quantifier
+                # into equivalent nested optional repetitions without commas.
+                if kind == "regexp" and value == r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$":
+                    value = "^[a-z](" + "[a-z0-9-]?" * 61 + "[a-z0-9])?$"
                 if kind not in types or not value or "," in value:
                     raise ValueError("Unsupported domain rule: " + line)
                 yield types[kind] + "," + value
