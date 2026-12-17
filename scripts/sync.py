@@ -58,6 +58,18 @@ def build(output, public_base):
                     raise ValueError("Unsupported domain rule: " + line)
                 yield types[kind] + "," + value
     domain_rules = sorted({r for c in profile["DirectSites"] for r in domains(category(c, "geosite"))})
+    # Use upstream Apple categories, but restrict additions to service-owned
+    # suffixes; the broad upstream Apple list also contains legacy retail domains.
+    apple_suffixes = ("apple.com", "icloud.com", "icloud-content.com", "apple-cloudkit.com", "apple-dns.net", "cdn-apple.com", "mzstatic.com", "applemusic.com", "me.com", "itunes.com", "apple-mapkit.com")
+    apple_rules = set()
+    for name in ("apple", "icloud", "apple-update", "apple-pki"):
+        for rule in domains(name):
+            kind, value = rule.split(",", 1)
+            if kind in ("DOMAIN", "DOMAIN-SUFFIX") and any(value == d or value.endswith("." + d) for d in apple_suffixes):
+                apple_rules.add(rule)
+    if not apple_rules:
+        raise ValueError("Empty Apple service rules")
+    domain_rules = sorted(set(domain_rules) | apple_rules)
     networks = set()
     for c in profile["DirectIp"]:
         for raw in get("data-geoip/" + category(c, "geoip") + ".txt").splitlines():
@@ -83,13 +95,18 @@ def build(output, public_base):
             "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
             "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
             "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+            "DOMAIN-SUFFIX,push.apple.com,DIRECT",
+            "DOMAIN-SUFFIX,icloud.com,DIRECT",
+            "DOMAIN-SUFFIX,icloud-content.com,DIRECT",
+            "DOMAIN-SUFFIX,apple.com,DIRECT",
+            "DOMAIN-SUFFIX,mzstatic.com,DIRECT",
             "RULE-SET,grimbird-domains,DIRECT",
             "RULE-SET,grimbird-ip,DIRECT",
             "MATCH,PROXY"
         ]
     }
     output.mkdir(parents=True, exist_ok=True)
-    for name, data in {"direct-domains.yaml": {"payload": domain_rules}, "direct-ip.yaml": {"payload": ip_rules}, "routing.yaml": config, "revision.json": {"upstream": revision, "domains": len(domain_rules), "networks": len(ip_rules)}}.items():
+    for name, data in {"direct-domains.yaml": {"payload": domain_rules}, "direct-ip.yaml": {"payload": ip_rules}, "routing.yaml": config, "revision.json": {"upstream": revision, "domains": len(domain_rules), "networks": len(ip_rules), "apple_rules": len(apple_rules)}}.items():
         target = output / name
         tmp = target.with_suffix(target.suffix + ".tmp")
         if "payload" in data:
